@@ -1,0 +1,377 @@
+name: Build x86-64 ImmortalWrt with OpenClash and iStore
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    paths:
+      - .github/workflows/build-x86-64-openclash.yml
+      - feeds.conf.default
+      - package/mihomo/**
+      - router/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-64-openclash-istore-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build ${{ matrix.variant }} x86-64 ImmortalWrt with OpenClash and iStore
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: stock
+            description: 原版（固定 LAN 地址 192.168.1.1）
+          - variant: bypass
+            description: 旁路由（LAN 通过主路由 DHCP 获取地址）
+    env:
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # scripts/getver.sh counts commits from ImmortalWrt's base revision.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the runner
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler \
+            ecj fastjar file flex g++-multilib gawk gcc-multilib gettext genisoimage \
+            git gperf haveged help2man intltool jq libc6-dev-i386 libelf-dev libfuse-dev \
+            libglib2.0-dev libgnutls28-dev libgmp-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libnsl-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm lrzsz msmtp nano ninja-build p7zip p7zip-full \
+            patch pkgconf python3 python3-dev python3-docutils python3-pip python3-ply \
+            python3-pyelftools python3-setuptools qemu-utils quilt re2c rsync scons \
+            sharutils squashfs-tools subversion swig texinfo uglifyjs unzip wget xmlto \
+            xxd xz-utils zip zlib1g-dev zstd
+          sudo apt-get clean
+          df -h .
+
+      - name: Update and install ImmortalWrt feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure ${{ matrix.variant }} x86-64 generic with OpenClash and iStore
+        run: |
+          options=(
+            CONFIG_TARGET_x86=y
+            CONFIG_TARGET_x86_64=y
+            CONFIG_TARGET_x86_64_DEVICE_generic=y
+            CONFIG_GRUB_IMAGES=y
+            CONFIG_GRUB_EFI_IMAGES=y
+            CONFIG_TARGET_IMAGES_GZIP=y
+            CONFIG_TARGET_ROOTFS_SQUASHFS=y
+            CONFIG_JSON_OVERVIEW_IMAGE_INFO=y
+            CONFIG_USE_APK=y
+            CONFIG_LUCI_LANG_zh_Hans=y
+            CONFIG_PACKAGE_luci=y
+            CONFIG_PACKAGE_luci-compat=y
+            CONFIG_PACKAGE_luci-app-package-manager=y
+            CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+            CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
+            CONFIG_PACKAGE_luci-app-openclash=y
+            CONFIG_PACKAGE_mihomo=y
+            CONFIG_PACKAGE_luci-app-store=y
+            CONFIG_PACKAGE_xz-utils=y
+            CONFIG_PACKAGE_luci-lib-taskd=y
+            CONFIG_PACKAGE_luci-lib-xterm=y
+            CONFIG_PACKAGE_taskd=y
+            CONFIG_PACKAGE_kmod-tun=y
+            CONFIG_PACKAGE_kmod-inet-diag=y
+            CONFIG_PACKAGE_kmod-nft-tproxy=y
+            CONFIG_PACKAGE_dnsmasq-full=y
+            CONFIG_PACKAGE_bash=y
+            CONFIG_PACKAGE_curl=y
+            CONFIG_PACKAGE_ca-bundle=y
+            CONFIG_PACKAGE_ip-full=y
+            CONFIG_PACKAGE_ruby=y
+            CONFIG_PACKAGE_ruby-yaml=y
+            CONFIG_PACKAGE_unzip=y
+            CONFIG_PACKAGE_autocore=y
+          )
+          printf '%s\n' "${options[@]}" > .config
+          make defconfig
+          for option in "${options[@]}"; do
+            grep -Fx "$option" .config
+          done
+
+          # Set the factory default while preserving users' saved language on upgrade.
+          sed -i -E 's/^([[:space:]]*option[[:space:]]+lang[[:space:]]+).*/\1zh_cn/' \
+            feeds/luci/modules/luci-base/root/etc/config/luci
+
+          # OpenClash normally downloads its Meta core into this path. Point it at
+          # the system-wide Mihomo package so the firmware never needs a runtime
+          # core download. The symlink is embedded in both firmware variants.
+          mkdir -p files/etc/openclash/core
+          ln -sfn /usr/libexec/mihomo files/etc/openclash/core/clash_meta
+          test -L files/etc/openclash/core/clash_meta
+          test "$(readlink files/etc/openclash/core/clash_meta)" = /usr/libexec/mihomo
+
+          # The stock image keeps ImmortalWrt's original LAN defaults. Only the
+          # bypass image gets the DHCP-client network and DNS-only DHCP config.
+          if [[ "$VARIANT" == bypass ]]; then
+            cp -a router/bypass/. files/
+            test -s files/etc/config/network
+            test -s files/etc/config/dhcp
+          fi
+          find files -type f -print
+
+      - name: Cache source downloads
+        uses: actions/cache@v6
+        with:
+          path: dl
+          key: immortalwrt-x86-64-openclash-istore-downloads-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: immortalwrt-x86-64-openclash-istore-downloads-${{ matrix.variant }}-
+
+      - name: Download sources
+        env:
+          CURL_OPTIONS: --speed-limit 1024 --speed-time 60
+        run: |
+          make -j24 download || make -j1 V=s download
+
+      - name: Build firmware
+        run: make -j24 -l"$(($(nproc) + 2))" || make -j1 V=s
+
+      - name: Verify ${{ matrix.variant }} images and collect release assets
+        run: |
+          set -euo pipefail
+          case "$VARIANT" in
+            stock|bypass) ;;
+            *) echo "Unknown firmware variant: $VARIANT" >&2; exit 1 ;;
+          esac
+          images=bin/targets/x86/64
+          (cd "$images" && sha256sum -c sha256sums)
+          prefix=$(jq -er 'select(.target == "x86/64") | .profiles.generic.image_prefix' "$images/profiles.json")
+
+          mkdir -p firmware
+          cp "$images"/{profiles.json,config.buildinfo,feeds.buildinfo,version.buildinfo} firmware/
+          cp "$images/$prefix.manifest" "$images/$prefix-kernel.bin" firmware/
+
+          for package in \
+            luci-app-openclash mihomo luci-app-store luci-lib-taskd luci-lib-xterm taskd \
+            luci-compat luci-app-package-manager luci-i18n-base-zh-cn \
+            luci-i18n-package-manager-zh-cn autocore kmod-tun kmod-inet-diag \
+            kmod-nft-tproxy dnsmasq-full bash curl ca-bundle ip-full ruby ruby-yaml unzip; do
+            grep -q "^${package} - " "firmware/$prefix.manifest"
+          done
+
+          rootfs_tmp="$(mktemp -d)"
+          trap 'rm -rf "$rootfs_tmp"' EXIT
+          gzip -dc "$images/$prefix-squashfs-rootfs.img.gz" > "$rootfs_tmp/rootfs.img"
+          extract=(
+            etc/init.d/openclash etc/config/openclash
+            etc/openclash/core/clash_meta usr/libexec/mihomo
+            etc/init.d/istore etc/config/istore
+            usr/lib/lua/luci/controller/store.lua
+            www/luci-static/istore/index.js
+            etc/apk/keys/istore.pem etc/config/luci
+          )
+          if [[ "$VARIANT" == bypass ]]; then
+            extract+=(etc/config/network etc/config/dhcp etc/config/firewall)
+          fi
+          unsquashfs -no-progress -d "$rootfs_tmp/rootfs" "$rootfs_tmp/rootfs.img" \
+            "${extract[@]}"
+          test -s "$rootfs_tmp/rootfs/etc/init.d/openclash"
+          test -x "$rootfs_tmp/rootfs/usr/libexec/mihomo"
+          # The target binary is linked against musl, so inspect it instead of running it on Ubuntu.
+          mihomo_file="$(file -b "$rootfs_tmp/rootfs/usr/libexec/mihomo")"
+          echo "Firmware rootfs Mihomo: $mihomo_file"
+          grep -Fq "ELF 64-bit LSB" <<< "$mihomo_file"
+          grep -Fq "x86-64" <<< "$mihomo_file"
+          grep -Fq "option enable '0'" "$rootfs_tmp/rootfs/etc/config/openclash"
+          test -L "$rootfs_tmp/rootfs/etc/openclash/core/clash_meta"
+          test "$(readlink "$rootfs_tmp/rootfs/etc/openclash/core/clash_meta")" = /usr/libexec/mihomo
+          grep -Fq "option lang 'zh_cn'" "$rootfs_tmp/rootfs/etc/config/luci"
+
+          test -x "$rootfs_tmp/rootfs/etc/init.d/istore"
+          test -s "$rootfs_tmp/rootfs/etc/config/istore"
+          test -s "$rootfs_tmp/rootfs/usr/lib/lua/luci/controller/store.lua"
+          grep -Fq 'entry({"admin", "store"}' "$rootfs_tmp/rootfs/usr/lib/lua/luci/controller/store.lua"
+          test -s "$rootfs_tmp/rootfs/www/luci-static/istore/index.js"
+          test -s "$rootfs_tmp/rootfs/etc/apk/keys/istore.pem"
+
+          if [[ "$VARIANT" == bypass ]]; then
+            python3 router/verify_bypass_rootfs.py "$rootfs_tmp/rootfs"
+          fi
+          rm -rf "$rootfs_tmp"
+          trap - EXIT
+
+          {
+            echo "Compiled from ImmortalWrt feeds at source commit $(git rev-parse HEAD):"
+            echo "Firmware variant: $VARIANT"
+            grep -E '^(luci-app-openclash|mihomo|luci-app-store|luci-lib-taskd|taskd) - ' \
+              "firmware/$prefix.manifest"
+            echo "Mihomo binary: $mihomo_file"
+            echo "OpenClash system core: /etc/openclash/core/clash_meta -> /usr/libexec/mihomo"
+            echo "OpenClash service script: /etc/init.d/openclash"
+            echo "OpenClash default service state: disabled (enable after configuring a subscription)"
+            echo "iStore service script: /etc/init.d/istore"
+            echo "iStore LuCI entry: admin/store; APK key: /etc/apk/keys/istore.pem"
+            echo "Default LuCI language: zh_cn"
+            if [[ "$VARIANT" == bypass ]]; then
+              echo "Network: LAN DHCP client on eth0; fixed address absent; DHCPv4/DHCPv6/RA server disabled"
+            fi
+          } > firmware/openclash-info.txt
+
+          git rev-parse HEAD > firmware/source-revision.txt
+          jq -r '.profiles.generic.images[].name' "$images/profiles.json" |
+            while read -r name; do cp "$images/$name" firmware/; done
+          cd firmware
+          jq -r '.profiles.generic.images[] | "\(.sha256)  \(.name)"' profiles.json | sha256sum -c -
+          for type in combined combined-efi rootfs; do
+            test -s "$prefix-squashfs-$type.img.gz"
+          done
+          sha256sum ./* > ../sha256sums
+          mv ../sha256sums .
+          echo "Verified ${VARIANT} x86-64 BIOS/UEFI images with OpenClash, system Mihomo and iStore built from ImmortalWrt feeds." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage verified release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: immortalwrt-x86-64-openclash-istore-${{ matrix.variant }}
+          path: firmware/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: x86-64-openclash-istore-${{ matrix.variant }}-diagnostics-${{ github.run_number }}.${{ github.run_attempt }}
+          path: |
+            .config
+            logs/
+          include-hidden-files: true
+          if-no-files-found: warn
+
+  release:
+    name: Publish stock and bypass x86-64 ImmortalWrt with OpenClash and iStore
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: immortalwrt-x86-64-openclash-istore-stock
+          path: artifacts/stock
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: immortalwrt-x86-64-openclash-istore-bypass
+          path: artifacts/bypass
+
+      - name: Verify and stage both firmware variants
+        run: |
+          set -euo pipefail
+          rm -rf release
+          mkdir release
+
+          for variant in stock bypass; do
+            src="artifacts/$variant"
+            (cd "$src" && sha256sum -c sha256sums)
+            test "$(cat "$src/source-revision.txt")" = "$GITHUB_SHA"
+            for file in "$src"/*; do
+              name="${file##*/}"
+              case "$name" in
+                # Each artifact's checksums and profiles refer to its original
+                # names. Release assets are prefixed per variant and get one
+                # combined checksum file below.
+                sha256sums|profiles.json) continue ;;
+              esac
+              cp "$file" "release/${variant}-${name}"
+            done
+            jq --arg prefix "${variant}-" '
+              .profiles.generic.image_prefix |= ($prefix + .)
+              | .profiles.generic.images |= map(.name |= ($prefix + .))
+            ' "$src/profiles.json" > "release/${variant}-profiles.json"
+          done
+
+          cd release
+          for file in \
+            stock-*-squashfs-combined-efi.img.gz stock-*-squashfs-combined.img.gz \
+            bypass-*-squashfs-combined-efi.img.gz bypass-*-squashfs-combined.img.gz; do
+            test -s "$file"
+          done
+          sha256sum ./* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo "Staged release assets:" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TZ: Asia/Shanghai
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS
+          version="$(date +%Y.%m.%d)-$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          ImmortalWrt x86-64 generic 固件，通过 ImmortalWrt feeds 编入 OpenClash 服务、iStore 应用商店和系统 Mihomo 内核。
+          同一轮构建同时发布「原版」和「旁路由」两套固件，均提供 UEFI 与 Legacy BIOS 镜像。
+
+          - 源码提交：${GITHUB_SHA}
+          - 软件包版本见各自的 \`stock-openclash-info.txt\`、\`bypass-openclash-info.txt\` 与 manifest
+          - OpenClash 使用系统 Mihomo 内核，无需首次联网下载内核
+          - iStore 已内置，支持通过其应用商店安装软件（APK 构建）
+          - 默认语言：简体中文
+          - 下载后用同目录的 \`SHA256SUMS\` 校验文件（\`sha256sum -c SHA256SUMS\`）
+
+          ## 原版（文件名以 stock- 开头）
+
+          保持 ImmortalWrt 默认网络：LAN 固定为 \`192.168.1.1/24\`，由设备自己提供 LAN DHCP 服务。
+          默认账号 \`root\`，默认密码为空，首次登录后请立即设置密码。
+          适合作为主路由，或需要传统静态管理地址的场景。
+
+          ## 旁路由（文件名以 bypass- 开头）
+
+          默认把 LAN（\`br-lan\`，只包含默认 LAN 口 \`eth0\`）设为 DHCP 客户端，由主路由分配 IPv4 地址、网关和 DNS，不再写死 IP 或 192.168.1.1。
+          同时关闭 LAN 上的 DHCPv4、DHCPv6 和 RA 服务并移除 WAN/WAN6 接口，避免和主路由的 DHCP 服务冲突。
+
+          使用方法：
+
+          1. 将主路由的 LAN 口用网线接到软路由的第一个网口（\`eth0\`），软路由其余网口默认不启用；只接一根线以免形成二层环路。
+          2. 等待软路由取得租约，在主路由的 DHCP 客户端/租约列表中查找主机名 \`ImmortalWrt\`（或该网口 MAC 地址）对应的新 IP，这就是旁路由的 LuCI 地址。
+          3. 浏览器访问 \`http://<主路由分配的 IP>\`，默认账号 root、默认密码为空，首次登录后立刻设置密码。
+          4. 如需让主路由下的设备经旁路由代理，需在设备或主路由中把网关/DNS 指向旁路由地址；仅插线不会改变原主路由的 DHCP 下发。
+
+          > 旁路由的地址由主路由租约决定，因此不同网段、不同时间可能变化；可在主路由器中为旁路由网卡 MAC 设置静态 DHCP 租约，地址会更稳定。
+
+          ## 刷机文件
+
+          - 原版 UEFI：\`stock-*-squashfs-combined-efi.img.gz\`
+          - 原版 Legacy BIOS：\`stock-*-squashfs-combined.img.gz\`
+          - 旁路由 UEFI：\`bypass-*-squashfs-combined-efi.img.gz\`
+          - 旁路由 Legacy BIOS：\`bypass-*-squashfs-combined.img.gz\`
+          - 刷机前请备份现有配置；从其他系统或另一套网络配置切换时不要保留旧配置，避免旧的 LAN 设置覆盖 DHCP 默认值。
+
+          ## 启用 OpenClash 和 iStore
+
+          两套固件都内置 OpenClash 服务、LuCI 页面、依赖和系统 Mihomo 内核，但 OpenClash 服务默认保持停用，避免未配置订阅时接管网络。
+          登录 LuCI 后进入「服务 → OpenClash」，导入或添加订阅/配置文件，再启用并启动 OpenClash。
+          iStore 已随固件提供，可直接从 LuCI 的 iStore 菜单进入并安装应用。
+          旁路由通常还需按实际网络选择运行模式并确认 DNS、防火墙和主路由网关/DNS 的指向；详细说明见仓库的 docs/openclash-x86-64.md。
+          文档地址：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/openclash-x86-64.md
+          EOF
+          gh release create "x86-64-openclash-istore-$version" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "ImmortalWrt x86-64 OpenClash + iStore 原版 + 旁路由 $version" \
+            --notes-file "$RUNNER_TEMP/notes.md" ./*

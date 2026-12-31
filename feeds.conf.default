@@ -3,6 +3,9 @@ src-git luci https://github.com/immortalwrt/luci.git
 src-git routing https://github.com/openwrt/routing.git
 src-git telephony https://github.com/openwrt/telephony.git
 src-git video https://github.com/openwrt/video.git
+# OpenClash is provided by ImmortalWrt's luci feed. iStore uses its official
+# feed; its luci-app-store package supports both APK and opkg builds.
+src-git istore https://github.com/linkease/istore.git;main
 #src-git targets https://github.com/openwrt/targets.git
 #src-git oldpackages http://git.openwrt.org/packages.git
 #src-link custom /usr/src/openwrt/custom-feed
