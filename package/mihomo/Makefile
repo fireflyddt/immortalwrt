@@ -14,12 +14,10 @@ PKG_MIRROR_HASH:=bf9a766e66e21297be413bae8a5118e93ecc15dd3ee97b5939c5b33a7fbbbae
 PKG_LICENSE:=GPL3.0+
 PKG_MAINTAINER:=Joseph Mory <morytyann@gmail.com>
 
-# Discover the sibling UPX provider during feed indexing and installed
-# host providers during package scans. Track the package list stamp too
-# so removing UPX also invalidates cached build dependencies.
-SCAN_DEPS = $(TARGET_STAMP) $(TOPDIR)/$(SCAN_DIR)/upx/Makefile $(TOPDIR)/package/upx/Makefile $(TOPDIR)/package/*/upx/Makefile $(TOPDIR)/package/*/*/upx/Makefile
-UPX_HOST_MK:=$(shell grep -sl '^[[:space:]]*[$$].*call HostBuild' $(filter %/Makefile,$(SCAN_DEPS)))
-PKG_BUILD_DEPENDS:=golang/host $(if $(UPX_HOST_MK),!loongarch64:upx/host)
+# The upstream packaging optionally invokes UPX from a non-standard host path.
+# ImmortalWrt installs feed host tools under hostpkg, so build the core without
+# UPX; the squashfs image already compresses the binary.
+PKG_BUILD_DEPENDS:=golang/host
 PKG_CONFIG_DEPENDS:=CONFIG_TARGET_BOARD CONFIG_TARGET_SUBTARGET
 PKG_BUILD_PARALLEL:=1
 PKG_BUILD_FLAGS:=no-mips16
@@ -49,12 +47,9 @@ ifeq ($(GO_ARCH),arm64)
   endef
 endif
 
-# UPX cannot pack LoongArch ELF files.
-# Keep Go's output intact and let the .built stamp guard the packed copy.
 define Build/Install
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)/.upx
 	$(INSTALL_BIN) $(GO_PKG_BUILD_BIN_DIR)/mihomo $(PKG_BUILD_DIR)/.upx/mihomo
-	$(if $(and $(UPX_HOST_MK),$(filter-out loong64,$(GO_ARCH))),$(STAGING_DIR_HOST)/bin/upx --lzma --best $(PKG_BUILD_DIR)/.upx/mihomo)
 endef
 
 # Go's -s -w flags strip the binary before UPX; do not strip it again.

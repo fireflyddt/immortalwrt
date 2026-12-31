@@ -60,7 +60,7 @@ src-git istore https://github.com/linkease/istore.git;main
 
 本构建使用 APK 包管理格式（`CONFIG_USE_APK=y`），iStore 包会安装 APK 密钥和兼容仓库配置，因此可以在固件内直接打开 iStore 应用商店。iStore 官方说明其软件仓库主要面向 `x86_64` 和 `arm64`，本仓库正是 `x86_64` 构建；具体应用是否可安装仍取决于对应插件自身的依赖。
 
-OpenClash、Mihomo 和 iStore 的版本会随 feed 或源码更新变化；实际编入的版本以 Release 附件中的 `stock-openclash-info.txt`、`bypass-openclash-info.txt` 和各自的软件包清单为准。
+OpenClash、Mihomo 和 iStore 的版本会随 feed 更新或仓库内的软件包更新而变化；实际编入的版本以 Release 附件中的 `stock-openclash-info.txt`、`bypass-openclash-info.txt` 和各自的软件包清单为准。
 
 ## 触发构建
 
