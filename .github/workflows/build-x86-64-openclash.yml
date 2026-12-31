@@ -198,7 +198,8 @@ jobs:
           grep -Fq "option enable '0'" "$rootfs_tmp/rootfs/etc/config/openclash"
           test -L "$rootfs_tmp/rootfs/etc/openclash/core/clash_meta"
           test "$(readlink "$rootfs_tmp/rootfs/etc/openclash/core/clash_meta")" = /usr/libexec/mihomo
-          grep -Fq "option lang 'zh_cn'" "$rootfs_tmp/rootfs/etc/config/luci"
+          grep -Eq "^[[:space:]]*option[[:space:]]+lang[[:space:]]+'?zh_cn'?[[:space:]]*$" \
+            "$rootfs_tmp/rootfs/etc/config/luci"
 
           test -x "$rootfs_tmp/rootfs/etc/init.d/istore"
           test -s "$rootfs_tmp/rootfs/etc/config/istore"
